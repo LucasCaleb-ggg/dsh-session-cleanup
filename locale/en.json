@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session Cleanup",
+    "description": "Pick a workspace and its sessions, see which are archived, and permanently delete session logs, projection caches and workspace records."
+  }
+}
