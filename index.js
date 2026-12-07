@@ -18,9 +18,9 @@
  * durable write from memory.
  */
 import { existsSync } from 'node:fs'
-import { readdir, readFile, rm, stat } from 'node:fs/promises'
+import { readdir, readFile, rm, rmdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const API_PATH = '/session-cleanup/api'
 const BODY_LIMIT = 1 << 20
@@ -276,6 +276,7 @@ async function dirSize(root) {
 
 async function deleteSessions(ctx, home, ids) {
   const result = { deleted: [], failed: [], releasedBytes: 0 }
+  const touchedParents = new Set()
   const dirs = await scanSessionDirs(home)
   const workspaces = ctx.workspaceRegistry.list()
 
@@ -331,6 +332,7 @@ async function deleteSessions(ctx, home, ids) {
 
     result.deleted.push(id)
     result.releasedBytes += bytes
+    if (entry !== undefined) touchedParents.add(dirname(entry.dir))
 
     // Tell the live Host (and through it every connected Client) that this
     // Session left the registry. Without it the Client keeps its summary and
@@ -340,6 +342,19 @@ async function deleteSessions(ctx, home, ids) {
     } catch {
       // Older compositions may not declare the event; the row then lingers
       // until a restart, which is exactly the pre-fix behaviour.
+    }
+  }
+
+  // The log lives at sessions/<workspace-key>/session-<id>/. Removing the
+  // session leaves that per-key folder behind as an empty shell; drop it once
+  // nothing else lives in it so a cleanup really leaves nothing behind.
+  const sessionsRoot = join(home, 'sessions')
+  for (const parent of touchedParents) {
+    if (parent === sessionsRoot || dirname(parent) !== sessionsRoot) continue
+    try {
+      await rmdir(parent)
+    } catch {
+      // Still holds other sessions (ENOTEMPTY) or is already gone.
     }
   }
   return result
