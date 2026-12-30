@@ -57,8 +57,8 @@ Known limits: a deleted session is not cascaded to its subagent children; deleti
 
 ## Requirements
 
-- DeepSeek Harness 0.2.x with the Web GUI
-- Host services `webServer`, `connection`, `workspaceRegistry`, `agents`
+- DeepSeek Harness 0.2.x or 0.3.x with the Web GUI
+- Host services `webServer`, `workspaceRegistry`, `agents` (0.3.0 enforces route auth through `webServer` `auth: 'required'`)
 
 ## Development
 

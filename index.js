@@ -26,12 +26,13 @@ const API_PATH = '/session-cleanup/api'
 const BODY_LIMIT = 1 << 20
 const SESSION_ID = /^session-[0-9a-zA-Z-]{1,80}$/
 
-export const inject = ['webServer', 'connection', 'workspaceRegistry', 'agents']
+export const inject = ['webServer', 'workspaceRegistry', 'agents']
 
 export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: API_PATH,
+    auth: 'required',
     handler: (req, res) => handle(ctx, req, res).catch((error) => {
       sendJson(res, 500, { ok: false, error: { message: messageOf(error) } })
     }),
@@ -41,10 +42,7 @@ export function apply(ctx) {
 // ---------------------------------------------------------------- routing --
 
 async function handle(ctx, req, res) {
-  if (ctx.connection.requestRejection(req) !== undefined) {
-    sendJson(res, 403, { ok: false, error: { message: 'forbidden' } })
-    return
-  }
+  // 0.3.0: admission (token/peer) is enforced by webServer for auth: 'required' routes.
   if (req.method !== 'POST') {
     sendJson(res, 405, { ok: false, error: { message: 'POST only' } })
     return
