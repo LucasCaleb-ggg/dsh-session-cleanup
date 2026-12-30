@@ -1,14 +1,15 @@
 /**
  * Session Cleanup — Client half (Module Loader factory).
  *
- * Registers three surfaces:
- *   - `main` key `session-cleanup`        the management page
- *   - `sidebar.panellist` id `session-cleanup`  the sidebar icon that opens it
- *   - `sidebar.workspaces.session.menu.item`    a per-session "permanently delete" row
+ * Registers four surfaces:
+ *   - `main` key `session-cleanup`                    the management page
+ *   - `sidebar.panellist` id `session-cleanup`        the sidebar icon that opens it
+ *   - `shell.overlay` id `session-cleanup.dialog`     the one-session delete dialog
+ *   - `sidebar.workspaces.session.menu.item`          a per-session "delete permanently" row
  *
- * All data and every mutation go through the Host route `/session-cleanup/api`
- * (the panel itself keeps no derived truth). The page reads a snapshot on
- * mount, after every mutation, and whenever a menu row hands it a session.
+ * All data and every mutation go through the Host route `/session-cleanup/api`;
+ * the panel keeps no derived truth. The page reads a snapshot on mount, after
+ * every mutation, and whenever a menu row hands it a session.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-session-cleanup',
@@ -29,7 +30,7 @@ window.__ModuleLoader__.load({
       orphans: 'Unregistered sessions',
       archived: 'Archived',
       running: 'Running',
-      normal: 'Active',
+      loaded: 'Loaded',
       missing: 'Log missing',
       empty: 'Nothing here.',
       pickWorkspace: 'Pick a workspace on the left.',
@@ -40,10 +41,10 @@ window.__ModuleLoader__.load({
       deleting: 'Deleting…',
       done: 'Deleted {count} session(s), freed {size}.',
       partlyDone: 'Deleted {count}; {failed} failed.',
+      allFailed: 'Nothing was deleted: all {count} failed.',
       failedOne: 'Could not delete {id}: {reason}',
       noneSelected: 'Select at least one session.',
       needConfirm: 'Tick the confirmation first.',
-      runningBlocked: 'This session is running. Stop it before deleting.',
       size: 'Size',
       activity: 'Last activity',
       sessions: 'Session',
@@ -65,16 +66,18 @@ window.__ModuleLoader__.load({
       note: 'Deletion is permanent: the session log, its projection cache and the workspace record are removed together.',
       orphanHint: 'These session logs are on disk but not listed by any workspace.',
       sessionsCount: '{count} sessions',
+      rowDelete: 'Delete this session',
+      dismiss: 'Dismiss',
     }
     const ZH = {
       title: '会话清理',
-      subtitle: '彻底删除会话日志、投影缓存和工作区记录。已归档的会话也会列出。',
+      subtitle: '彻底删除会话日志、投影缓存和工作区记录，已归档的会话也会列出。',
       refresh: '刷新',
       all: '全部工作区',
       orphans: '未登记的会话',
       archived: '已归档',
       running: '运行中',
-      normal: '正常',
+      loaded: '已加载',
       missing: '日志缺失',
       empty: '这里没有内容。',
       pickWorkspace: '在左侧选择一个工作区。',
@@ -85,10 +88,10 @@ window.__ModuleLoader__.load({
       deleting: '正在删除…',
       done: '已删除 {count} 个会话，释放 {size}。',
       partlyDone: '已删除 {count} 个，{failed} 个失败。',
+      allFailed: '未能删除任何会话：{count} 个全部失败。',
       failedOne: '删除 {id} 失败：{reason}',
       noneSelected: '请先勾选会话。',
       needConfirm: '请先勾选确认项。',
-      runningBlocked: '该会话正在运行，请先停止后再删除。',
       size: '大小',
       activity: '最近活动',
       sessions: '会话',
@@ -110,6 +113,8 @@ window.__ModuleLoader__.load({
       note: '删除不可恢复：会话日志、投影缓存、workspace.json 记录会一起移除。',
       orphanHint: '这些会话日志在磁盘上，但没有登记到任何工作区。',
       sessionsCount: '{count} 个会话',
+      rowDelete: '删除这个会话',
+      dismiss: '关闭',
     }
 
     const EN_DICT = EN
@@ -161,6 +166,11 @@ window.__ModuleLoader__.load({
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
     }
 
+    function shortId(id) {
+      const text = String(id || '')
+      return text.length > 14 ? `${text.slice(0, 12)}…` : text
+    }
+
     // ----------------------------------------------------------------- api --
     async function call(method, body) {
       const url = new URL(API + method, document.baseURI).href
@@ -199,7 +209,7 @@ window.__ModuleLoader__.load({
       return () => { bus.listeners.delete(listener) }
     }
 
-    /** The one-session delete dialog shared by the sidebar menu row and its overlay. */
+    /** The one-session delete dialog shared by the sidebar menu row and the page rows. */
     const deleteStore = {
       request: null,
       busy: false,
@@ -230,50 +240,233 @@ window.__ModuleLoader__.load({
       },
     }
 
+    // --------------------------------------------------------------- icons --
+    function IconTrash(props) {
+      const size = props && props.size ? props.size : 16
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        style: { display: 'block' },
+      },
+        h('path', { d: 'M4 7h16' }),
+        h('path', { d: 'M9 7V5.2c0-.66.54-1.2 1.2-1.2h3.6c.66 0 1.2.54 1.2 1.2V7' }),
+        h('path', { d: 'M6.4 7l.8 11.2c.05.7.63 1.3 1.34 1.3h6.92c.71 0 1.29-.6 1.34-1.3L17.6 7' }),
+        h('path', { d: 'M10.2 11v4.6M13.8 11v4.6' }))
+    }
+
+    function IconRefresh(props) {
+      const size = props && props.size ? props.size : 14
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        style: { display: 'block' },
+      },
+        h('path', { d: 'M20 12a8 8 0 1 1-2.34-5.66' }),
+        h('path', { d: 'M20 4v4h-4' }))
+    }
+
+    function IconWarn(props) {
+      const size = props && props.size ? props.size : 16
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        style: { display: 'block' },
+      },
+        h('path', { d: 'M12 4L2.8 19.2a1 1 0 0 0 .86 1.5h16.68a1 1 0 0 0 .86-1.5L12 4Z' }),
+        h('path', { d: 'M12 10v4' }),
+        h('path', { d: 'M12 17.4v.1' }))
+    }
+
+    function IconFolder(props) {
+      const size = props && props.size ? props.size : 15
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.7,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        style: { display: 'block' },
+      },
+        h('path', { d: 'M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2a1.5 1.5 0 0 1 1.2.6L11 8h8.5A1.5 1.5 0 0 1 21 9.5v7A1.5 1.5 0 0 1 19.5 18h-15A1.5 1.5 0 0 1 3 16.5v-9Z' }))
+    }
+
+    function IconInbox(props) {
+      const size = props && props.size ? props.size : 15
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.7,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        style: { display: 'block' },
+      },
+        h('path', { d: 'M3 13h5l1.5 2.5h5L16 13h5' }),
+        h('path', { d: 'M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z' }))
+    }
+
+    function IconLayers(props) {
+      const size = props && props.size ? props.size : 15
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.7,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        style: { display: 'block' },
+      },
+        h('path', { d: 'M12 3 3 8l9 5 9-5-9-5Z' }),
+        h('path', { d: 'M3 13l9 5 9-5' }))
+    }
+
     // --------------------------------------------------------------- style --
-    const pad2 = (n) => String(n).padStart(2, '0')
     const CSS = `
-.sc-root { position:relative; height:100%; min-height:0; display:flex; flex-direction:column; background:var(--dsw-alias-bg-layer-1); backdrop-filter:blur(22px) saturate(115%); color:var(--dsw-alias-label-primary); font-size:13px; }
-.sc-head { display:flex; align-items:flex-start; gap:12px; padding:18px 22px 12px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.sc-root { position:relative; height:100%; min-height:0; display:flex; flex-direction:column; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font-size:13px; line-height:1.45; }
+.sc-root *, .sc-root *::before, .sc-root *::after { box-sizing:border-box; }
+
+/* ---- header ---- */
+.sc-head { display:flex; align-items:flex-start; gap:12px; padding:18px 20px 14px; border-bottom:1px solid var(--dsw-alias-border-l1); flex:none; }
+.sc-head-title { font-size:15px; font-weight:600; letter-spacing:.01em; }
+.sc-head-sub { color:var(--dsw-alias-label-tertiary); font-size:12px; margin-top:3px; max-width:640px; }
+
+/* ---- body / sidebar ---- */
 .sc-body { flex:1; min-height:0; display:flex; }
-.sc-side { width:250px; flex:none; border-right:1px solid var(--dsw-alias-border-l1); overflow:auto; padding:8px; }
-.sc-main { flex:1; min-width:0; display:flex; flex-direction:column; }
-.sc-list { flex:1; min-height:0; overflow:auto; }
-.sc-ws { display:flex; align-items:center; gap:8px; width:100%; padding:8px 10px; border:0; border-radius:8px; background:transparent; color:inherit; text-align:left; cursor:pointer; font-size:13px; }
+.sc-side { width:236px; flex:none; border-right:1px solid var(--dsw-alias-border-l1); overflow:auto; padding:10px 8px; }
+.sc-side-head { padding:2px 10px 6px; font-size:11px; color:var(--dsw-alias-label-tertiary); letter-spacing:.04em; }
+.sc-ws-row { display:flex; align-items:center; gap:2px; }
+.sc-ws { display:flex; align-items:center; gap:8px; flex:1; min-width:0; padding:8px 9px; border:0; border-radius:8px; background:transparent; color:inherit; text-align:left; cursor:pointer; font-size:12.5px; transition:background-color .14s ease; }
 .sc-ws:hover { background:var(--dsw-alias-bg-layer-2); }
-.sc-ws[data-active="true"] { background:var(--dsw-alias-bg-layer-2); }
+.sc-ws[data-active="true"] { background:var(--dsw-alias-bg-layer-2); box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary); }
+.sc-ws-ico { flex:none; color:var(--dsw-alias-label-tertiary); display:flex; }
+.sc-ws[data-active="true"] .sc-ws-ico { color:var(--dsw-alias-brand-primary); }
 .sc-ws-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.sc-ws-meta { color:var(--dsw-alias-label-tertiary); font-size:11px; white-space:nowrap; }
-.sc-row { display:grid; grid-template-columns:34px minmax(0,1fr) auto 86px 128px; align-items:center; gap:10px; padding:8px 18px; border-bottom:1px solid var(--dsw-alias-border-l1); }
-.sc-row:hover { background:var(--dsw-alias-bg-layer-1); }
-.sc-row[data-running="true"] { opacity:.6; }
-.sc-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.sc-badge { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; line-height:18px; border:1px solid var(--dsw-alias-border-l2); color:var(--dsw-alias-label-secondary); }
-.sc-badge[data-kind="archived"] { border-color:var(--dsw-alias-border-l2); color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-bg-layer-2); }
+.sc-ws-count { flex:none; font-size:10.5px; color:var(--dsw-alias-label-tertiary); background:var(--dsw-alias-bg-base); border:1px solid var(--dsw-alias-border-l1); border-radius:999px; padding:0 7px; line-height:16px; font-variant-numeric:tabular-nums; }
+.sc-ws-del { flex:none; border:0; background:transparent; color:var(--dsw-alias-label-tertiary); cursor:pointer; padding:4px 6px; border-radius:6px; font-size:13px; line-height:1; opacity:0; transition:opacity .14s ease, background-color .14s ease, color .14s ease; }
+.sc-ws-row:hover .sc-ws-del, .sc-ws-del:focus-visible { opacity:1; }
+.sc-ws-del:hover { color:var(--dsw-alias-state-error-primary); background:var(--dsw-alias-bg-layer-1); }
+
+/* ---- main list ---- */
+.sc-main { flex:1; min-width:0; display:flex; flex-direction:column; }
+.sc-list { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; }
+.sc-head-row, .sc-row { display:grid; grid-template-columns:32px minmax(0,1fr) 92px 138px 30px; align-items:center; gap:10px; padding:0 14px; }
+.sc-head-row { flex:none; height:34px; border-bottom:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); font-size:11px; letter-spacing:.02em; }
+.sc-head-col[data-right="true"] { text-align:right; }
+.sc-row { min-height:46px; border-bottom:1px solid var(--dsw-alias-border-l1); transition:background-color .14s ease; }
+.sc-row:last-child { border-bottom:0; }
+.sc-row:hover { background:var(--dsw-alias-bg-layer-2); }
+.sc-row[data-running="true"] { opacity:.55; }
+.sc-cell-main { min-width:0; padding:6px 0; }
+.sc-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sc-sub { display:flex; align-items:center; gap:6px; min-width:0; margin-top:1px; }
+.sc-id { color:var(--dsw-alias-label-tertiary); font-size:10.5px; white-space:nowrap; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+.sc-badges { display:flex; align-items:center; gap:5px; min-width:0; overflow:hidden; }
+.sc-badge { display:inline-flex; align-items:center; gap:5px; padding:0 7px; border-radius:999px; font-size:10.5px; line-height:16px; border:1px solid var(--dsw-alias-border-l2); color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-bg-base); white-space:nowrap; flex:none; }
+.sc-badge[data-kind="archived"] { color:var(--dsw-alias-label-secondary); }
 .sc-badge[data-kind="running"] { border-color:var(--dsw-alias-state-warn-primary); color:var(--dsw-alias-state-warn-primary); }
+.sc-badge[data-kind="running"]::before { content:""; width:5px; height:5px; border-radius:50%; background:var(--dsw-alias-state-warn-primary); animation:sc-pulse 1.6s ease-in-out infinite; }
+.sc-badge[data-kind="loaded"] { border-color:var(--dsw-alias-brand-primary); color:var(--dsw-alias-brand-primary); }
 .sc-badge[data-kind="missing"] { border-color:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-state-error-primary); }
-.sc-foot { border-top:1px solid var(--dsw-alias-border-l1); padding:12px 18px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; background:var(--dsw-alias-bg-layer-1); }
-.sc-btn { border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); border-radius:8px; padding:7px 14px; font-size:13px; cursor:pointer; }
+.sc-num { text-align:right; font-size:12px; color:var(--dsw-alias-label-secondary); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.sc-date { text-align:right; font-size:11px; color:var(--dsw-alias-label-tertiary); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.sc-row-del { border:0; background:transparent; color:var(--dsw-alias-label-tertiary); cursor:pointer; padding:5px; border-radius:6px; display:flex; opacity:0; transition:opacity .14s ease, background-color .14s ease, color .14s ease; }
+.sc-row:hover .sc-row-del, .sc-row-del:focus-visible { opacity:1; }
+.sc-row-del:hover { color:var(--dsw-alias-state-error-primary); background:var(--dsw-alias-bg-layer-1); }
+@keyframes sc-pulse { 0%,100% { opacity:1; } 50% { opacity:.35; } }
+
+/* ---- footer ---- */
+.sc-foot { flex:none; border-top:1px solid var(--dsw-alias-border-l1); padding:10px 14px; display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+.sc-foot-selected { font-size:12px; color:var(--dsw-alias-label-secondary); font-variant-numeric:tabular-nums; }
+.sc-foot-spacer { flex:1; }
+.sc-notice { margin:0 14px 12px; flex:none; display:flex; align-items:flex-start; gap:8px; padding:8px 10px 8px 12px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font-size:12px; line-height:1.5; word-break:break-word; }
+.sc-notice[data-error="true"] { border-color:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-state-error-primary); }
+.sc-notice-text { flex:1; min-width:0; }
+.sc-notice-x { flex:none; border:0; background:transparent; color:inherit; opacity:.7; cursor:pointer; padding:0 2px; font-size:13px; line-height:1.2; }
+.sc-notice-x:hover { opacity:1; }
+
+/* ---- controls ---- */
+.sc-btn { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); border-radius:8px; padding:6px 13px; font-size:12.5px; cursor:pointer; transition:background-color .14s ease, border-color .14s ease, color .14s ease; }
 .sc-btn:hover:not(:disabled) { background:var(--dsw-alias-bg-layer-2); }
 .sc-btn:disabled { opacity:.45; cursor:not-allowed; }
-.sc-btn[data-danger="true"] { border-color:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-state-error-primary); }
+.sc-btn[data-danger="true"] { border-color:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-state-error-primary); background:transparent; }
 .sc-btn[data-danger="true"]:hover:not(:disabled) { background:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-bg-base); }
-.sc-btn[data-quiet="true"] { border-color:transparent; background:transparent; color:var(--dsw-alias-label-secondary); padding:4px 8px; }
-.sc-btn[data-quiet="true"]:hover:not(:disabled) { background:var(--dsw-alias-bg-layer-2); }
-.sc-check { display:inline-flex; align-items:center; gap:7px; cursor:pointer; font-size:12px; color:var(--dsw-alias-label-secondary); }
-.sc-check input { accent-color: var(--dsw-alias-brand-primary); }
-.sc-note { color:var(--dsw-alias-label-tertiary); font-size:12px; }
-.sc-empty { padding:40px 18px; text-align:center; color:var(--dsw-alias-label-tertiary); }
-.sc-notice { padding:8px 18px; font-size:12px; color:var(--dsw-alias-label-secondary); }
-.sc-notice[data-error="true"] { color:var(--dsw-alias-state-error-primary); }
-.sc-modal-back { position:absolute; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:40; }
-.sc-modal { width:min(520px,90%); background:var(--dsw-alias-bg-layer-2); backdrop-filter:blur(30px) saturate(120%); color:var(--dsw-alias-label-primary); border:1px solid var(--dsw-alias-border-l2); border-radius:12px; padding:18px; display:flex; flex-direction:column; gap:12px; box-shadow:0 18px 50px rgba(0,0,0,.45); }
-.sc-input { accent-color: var(--dsw-alias-brand-primary); }
+.sc-btn[data-quiet="true"] { border-color:transparent; background:transparent; color:var(--dsw-alias-label-secondary); padding:5px 10px; }
+.sc-btn[data-quiet="true"]:hover:not(:disabled) { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); }
+.sc-check { display:inline-flex; align-items:center; gap:7px; cursor:pointer; font-size:12px; color:var(--dsw-alias-label-secondary); user-select:none; }
+.sc-check:hover { color:var(--dsw-alias-label-primary); }
+.sc-input { accent-color:var(--dsw-alias-brand-primary); width:14px; height:14px; cursor:pointer; flex:none; }
+.sc-link { border:0; background:transparent; color:var(--dsw-alias-brand-primary); font-size:12px; cursor:pointer; padding:0; }
+.sc-link:hover { text-decoration:underline; }
+
+/* ---- empty / notice texts ---- */
+.sc-empty { padding:56px 18px; text-align:center; color:var(--dsw-alias-label-tertiary); }
+.sc-empty-ico { width:42px; height:42px; margin:0 auto; border-radius:50%; background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l1); display:flex; align-items:center; justify-content:center; color:var(--dsw-alias-label-tertiary); }
+.sc-empty-text { margin-top:10px; font-size:12px; }
+.sc-hint { padding:8px 16px 2px; font-size:11.5px; color:var(--dsw-alias-label-tertiary); }
+
+/* ---- focus ---- */
+.sc-root button:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
+.sc-root .sc-input:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
+
+/* ---- modal (panel-local) ---- */
+.sc-modal-back { position:absolute; inset:0; background:rgba(0,0,0,.5); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; z-index:40; animation:sc-fade .14s ease; }
+.sc-modal { width:min(500px,calc(100% - 32px)); max-height:calc(100% - 32px); overflow:auto; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); border:1px solid var(--dsw-alias-border-l2); border-radius:14px; padding:20px; display:flex; flex-direction:column; gap:12px; box-shadow:0 24px 64px rgba(0,0,0,.45); animation:sc-pop .16s ease; }
+.sc-modal-head { display:flex; align-items:center; gap:10px; }
+.sc-modal-ico { flex:none; width:34px; height:34px; border-radius:10px; display:flex; align-items:center; justify-content:center; }
+.sc-modal-ico[data-tone="danger"] { background:rgba(255,255,255,.06); color:var(--dsw-alias-state-error-primary); border:1px solid var(--dsw-alias-state-error-primary); }
+.sc-modal-title { font-size:14.5px; font-weight:600; line-height:1.35; word-break:break-word; }
+.sc-body-text { font-size:12.5px; color:var(--dsw-alias-label-secondary); line-height:1.55; }
+.sc-mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11px; color:var(--dsw-alias-label-tertiary); word-break:break-all; background:var(--dsw-alias-bg-base); border:1px solid var(--dsw-alias-border-l1); border-radius:8px; padding:8px 10px; line-height:1.5; }
+.sc-box { border-radius:8px; padding:9px 11px; font-size:12px; line-height:1.5; word-break:break-word; }
+.sc-box[data-tone="warn"] { color:var(--dsw-alias-state-warn-primary); border:1px solid var(--dsw-alias-state-warn-primary); }
+.sc-box[data-tone="danger"] { color:var(--dsw-alias-state-error-primary); border:1px solid var(--dsw-alias-state-error-primary); }
+.sc-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:2px; }
+.sc-check-row { display:flex; align-items:center; gap:8px; padding:7px 9px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; cursor:pointer; font-size:12px; color:var(--dsw-alias-label-secondary); transition:background-color .14s ease; }
+.sc-check-row:hover { background:var(--dsw-alias-bg-layer-1); }
+
+/* ---- overlay (menu-triggered, above the shell) ---- */
+.sc-ovl-back { position:fixed; inset:0; z-index:2147483000; background:rgba(0,0,0,.5); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; animation:sc-fade .14s ease; }
+.sc-ovl { width:min(440px,calc(100vw - 32px)); max-height:calc(100vh - 32px); overflow:auto; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); border:1px solid var(--dsw-alias-border-l2); border-radius:14px; padding:20px; display:flex; flex-direction:column; gap:12px; box-shadow:0 24px 64px rgba(0,0,0,.45); animation:sc-pop .16s ease; }
+.sc-ovl button:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
+
+/* ---- menu row ---- */
 .sc-menu { display:flex; align-items:center; gap:8px; width:100%; padding:6px 10px; border:0; background:transparent; color:var(--dsw-alias-label-primary); font-size:13px; border-radius:6px; cursor:pointer; text-align:left; }
 .sc-menu:hover { background:var(--dsw-alias-bg-layer-2); }
 .sc-menu[data-danger="true"] { color:var(--dsw-alias-state-error-primary); }
-.sc-ovl-back { position:fixed; inset:0; z-index:2147483000; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; backdrop-filter:blur(5px); pointer-events:auto; }
-.sc-ovl { width:min(460px,92vw); background:var(--dsw-alias-bg-layer-2); backdrop-filter:blur(30px) saturate(120%); color:var(--dsw-alias-label-primary); border:1px solid var(--dsw-alias-border-l2); border-radius:12px; padding:18px; display:flex; flex-direction:column; gap:12px; box-shadow:0 18px 50px rgba(0,0,0,.45); }
+
+@keyframes sc-fade { from { opacity:0; } to { opacity:1; } }
+@keyframes sc-pop { from { opacity:0; transform:scale(.98) translateY(4px); } to { opacity:1; transform:none; } }
 `
 
     function Styles() {
@@ -387,6 +580,10 @@ window.__ModuleLoader__.load({
           if (result.failed.length === 0) {
             setNotice(t('done', { count: result.deleted.length, size: fmtBytes(result.releasedBytes) }))
             setNoticeError(false)
+          } else if (result.deleted.length === 0) {
+            const detail = result.failed.map((item) => t('failedOne', { id: shortId(item.id), reason: item.error })).join('；')
+            setNotice(`${t('allFailed', { count: result.failed.length })} ${detail}`)
+            setNoticeError(true)
           } else {
             const detail = result.failed.map((item) => t('failedOne', { id: shortId(item.id), reason: item.error })).join('；')
             setNotice(`${t('partlyDone', { count: result.deleted.length, failed: result.failed.length })} ${detail}`)
@@ -439,6 +636,10 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const openRowDelete = (session) => {
+        deleteStore.open(session.id, session.title || t('untitled'))
+      }
+
       if (loading && !state) {
         return h('div', { className: 'sc-root' }, h(Styles), h('div', { className: 'sc-empty' }, t('refresh') + '…'))
       }
@@ -446,33 +647,41 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'sc-root' },
           h(Styles),
           h('div', { className: 'sc-empty' },
-            h('div', { style: { marginBottom: 12 } }, t('loadFailed', { reason: error })),
-            h('button', { className: 'sc-btn', onClick: load }, t('retry'))))
+            h('div', { className: 'sc-empty-ico' }, h(IconWarn)),
+            h('div', { className: 'sc-empty-text' }, t('loadFailed', { reason: error })),
+            h('button', { className: 'sc-btn', style: { marginTop: 14 }, onClick: load }, t('retry'))))
       }
 
       return h('div', { className: 'sc-root' },
         h(Styles),
         h('div', { className: 'sc-head' },
           h('div', { style: { flex: 1, minWidth: 0 } },
-            h('div', { style: { fontSize: 16, fontWeight: 600 } }, t('title')),
-            h('div', { className: 'sc-note', style: { marginTop: 4 } }, t('subtitle')),
-            h('div', { className: 'sc-note', style: { marginTop: 2 } }, t('note'))),
-          h('button', { className: 'sc-btn', onClick: load, disabled: loading }, loading ? '…' : t('refresh'))),
+            h('div', { className: 'sc-head-title' }, t('title')),
+            h('div', { className: 'sc-head-sub' }, t('subtitle'))),
+          h('button', {
+            className: 'sc-btn',
+            'data-quiet': 'true',
+            onClick: load,
+            disabled: loading,
+            title: t('refresh'),
+          }, h(IconRefresh), t('refresh'))),
 
         h('div', { className: 'sc-body' },
           h('div', { className: 'sc-side' },
+            h('div', { className: 'sc-side-head' }, t('sessionsCount', { count: state.totals.sessions })),
             workspaceButton({
               key: 'all',
+              icon: IconLayers,
               label: t('all'),
-              meta: `${state.totals.sessions} · ${fmtBytes(state.totals.bytes)}`,
+              meta: `${fmtBytes(state.totals.bytes)}`,
               active: activeKey === 'all',
               onSelect: () => setActiveKey('all'),
-              t,
             }),
             state.workspaces.map((workspace) => workspaceButton({
               key: workspace.id,
+              icon: IconFolder,
               label: workspace.title || workspace.path,
-              meta: `${workspace.sessions.length}${workspace.archivedCount > 0 ? ` · ${workspace.archivedCount} ${t('archived')}` : ''}`,
+              meta: `${workspace.sessions.length}`,
               active: activeKey === workspace.id,
               onSelect: () => setActiveKey(workspace.id),
               onDelete: () => { setDialogError(''); setDialog({ workspace }) },
@@ -481,16 +690,16 @@ window.__ModuleLoader__.load({
             state.orphans.length > 0
               ? workspaceButton({
                 key: 'orphans',
+                icon: IconInbox,
                 label: t('orphans'),
                 meta: String(state.orphans.length),
                 active: activeKey === 'orphans',
                 onSelect: () => setActiveKey('orphans'),
-                t,
               })
               : null),
 
           h('div', { className: 'sc-main' },
-            h('div', { className: 'sc-row', style: { borderBottom: '1px solid var(--dsw-alias-border-l2)', color: 'var(--dsw-alias-label-secondary)', fontSize: 11 } },
+            h('div', { className: 'sc-head-row' },
               h('input', {
                 type: 'checkbox',
                 className: 'sc-input',
@@ -499,30 +708,35 @@ window.__ModuleLoader__.load({
                 onChange: toggleAll,
                 title: t('selectAll'),
               }),
-              h('span', null, t('sessions')),
-              h('span', null, ''),
-              h('span', { style: { textAlign: 'right' } }, t('size')),
-              h('span', { style: { textAlign: 'right' } }, t('activity'))),
+              h('span', { className: 'sc-head-col' }, t('sessions')),
+              h('span', { className: 'sc-head-col', 'data-right': 'true' }, t('size')),
+              h('span', { className: 'sc-head-col', 'data-right': 'true' }, t('activity')),
+              h('span', null, '')),
 
             h('div', { className: 'sc-list' },
               activeKey === 'orphans' && state.orphans.length > 0
-                ? h('div', { className: 'sc-notice' }, t('orphanHint'))
+                ? h('div', { className: 'sc-hint' }, t('orphanHint'))
                 : null,
               visible.length === 0
-                ? h('div', { className: 'sc-empty' }, activeKey === 'all' ? t('empty') : t('pickWorkspace'))
+                ? h('div', { className: 'sc-empty' },
+                  h('div', { className: 'sc-empty-ico' }, h(IconInbox)),
+                  h('div', { className: 'sc-empty-text' }, activeKey === 'all' ? t('empty') : t('pickWorkspace')))
                 : visible.map((session) => sessionRow({
                   key: session.id,
                   session,
                   t,
                   checked: selected.has(session.id),
                   onToggle: () => toggle(session.id),
+                  onDelete: () => openRowDelete(session),
                 }))),
 
             h('div', { className: 'sc-foot' },
-              h('span', { className: 'sc-note' }, t('selected', { count: selectedSessions.length, size: fmtBytes(selectedBytes) })),
+              h('span', { className: 'sc-foot-selected' }, t('selected', { count: selectedSessions.length, size: fmtBytes(selectedBytes) })),
+              h('span', { className: 'sc-foot-spacer' }),
               h('label', { className: 'sc-check' },
                 h('input', {
                   type: 'checkbox',
+                  className: 'sc-input',
                   checked: confirmed,
                   onChange: (event) => setConfirmed(event.target.checked),
                 }),
@@ -532,44 +746,33 @@ window.__ModuleLoader__.load({
                 'data-danger': 'true',
                 disabled: busy || selectedSessions.length === 0 || !confirmed,
                 onClick: submitDelete,
-              }, busy ? t('deleting') : t('delete'))),
-            notice ? h('div', { className: 'sc-notice', 'data-error': noticeError ? 'true' : 'false' }, notice) : null)),
+              }, h(IconTrash, { size: 13 }), busy ? t('deleting') : t('delete'))),
+            notice ? h('div', { className: 'sc-notice', 'data-error': noticeError ? 'true' : 'false' },
+              h('span', { className: 'sc-notice-text' }, notice),
+              h('button', { className: 'sc-notice-x', title: t('dismiss'), onClick: () => setNotice('') }, '✕')) : null)),
 
         dialog ? h(WorkspaceDialog, { dialog, state, t, busy, error: dialogError, onCancel: () => setDialog(null), onConfirm: submitWorkspaceDelete }) : null)
     }
 
     function workspaceButton(options) {
-      return h('div', { key: options.key, style: { display: 'flex', alignItems: 'center', gap: 2 } },
+      return h('div', { key: options.key, className: 'sc-ws-row' },
         h('button', {
           className: 'sc-ws',
           'data-active': options.active ? 'true' : 'false',
           onClick: options.onSelect,
         },
+          h('span', { className: 'sc-ws-ico' }, options.icon ? h(options.icon) : null),
           h('span', { className: 'sc-ws-title' }, options.label),
-          h('span', { className: 'sc-ws-meta' }, options.meta)),
+          options.meta !== undefined ? h('span', { className: 'sc-ws-count' }, options.meta) : null),
         typeof options.onDelete === 'function'
           ? h('button', {
             type: 'button',
+            className: 'sc-ws-del',
             title: options.t ? options.t('wsDelete') : fallbackT('wsDelete'),
             'aria-label': options.t ? options.t('wsDelete') : fallbackT('wsDelete'),
-            style: {
-              border: 0,
-              background: 'transparent',
-              color: 'var(--dsw-alias-label-tertiary)',
-              cursor: 'pointer',
-              fontSize: 14,
-              lineHeight: 1,
-              padding: '4px 6px',
-              borderRadius: 6,
-            },
             onClick: (event) => { event.stopPropagation(); options.onDelete() },
           }, '✕')
           : null)
-    }
-
-    function shortId(id) {
-      const text = String(id || '')
-      return text.length > 14 ? `${text.slice(0, 12)}…` : text
     }
 
     function sessionRow(options) {
@@ -578,6 +781,7 @@ window.__ModuleLoader__.load({
       const badges = []
       if (session.archived) badges.push(h('span', { key: 'a', className: 'sc-badge', 'data-kind': 'archived' }, t('archived')))
       if (session.running) badges.push(h('span', { key: 'r', className: 'sc-badge', 'data-kind': 'running' }, t('running')))
+      else if (session.loaded) badges.push(h('span', { key: 'l', className: 'sc-badge', 'data-kind': 'loaded' }, t('loaded')))
       if (!session.onDisk) badges.push(h('span', { key: 'm', className: 'sc-badge', 'data-kind': 'missing' }, t('missing')))
 
       return h('div', { key: session.id, className: 'sc-row', 'data-running': session.running ? 'true' : 'false' },
@@ -589,12 +793,20 @@ window.__ModuleLoader__.load({
           onChange: options.onToggle,
           title: session.running ? t('running') : undefined,
         }),
-        h('div', { style: { minWidth: 0 } },
+        h('div', { className: 'sc-cell-main' },
           h('div', { className: 'sc-title' }, session.title || t('untitled')),
-          h('div', { className: 'sc-note', style: { fontSize: 11, marginTop: 2 } }, shortId(session.id))),
-        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' } }, ...badges),
-        h('div', { style: { textAlign: 'right', color: 'var(--dsw-alias-label-secondary)', fontVariantNumeric: 'tabular-nums' } }, fmtBytes(session.bytes)),
-        h('div', { style: { textAlign: 'right', color: 'var(--dsw-alias-label-tertiary)', fontSize: 11 } }, fmtDate(session.updatedAt)))
+          h('div', { className: 'sc-sub' },
+            h('span', { className: 'sc-id' }, shortId(session.id)),
+            badges.length > 0 ? h('span', { className: 'sc-badges' }, ...badges) : null)),
+        h('div', { className: 'sc-num' }, fmtBytes(session.bytes)),
+        h('div', { className: 'sc-date' }, fmtDate(session.updatedAt)),
+        h('button', {
+          type: 'button',
+          className: 'sc-row-del',
+          title: t('rowDelete'),
+          'aria-label': t('rowDelete'),
+          onClick: options.onDelete,
+        }, h(IconTrash, { size: 14 })))
     }
 
     function WorkspaceDialog(options) {
@@ -607,39 +819,32 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'sc-modal-back', role: 'dialog', 'aria-modal': 'true' },
         h('div', { className: 'sc-modal' },
-          h('div', { style: { fontSize: 15, fontWeight: 600 } }, t('wsDeleteTitle', { title: workspace.title || workspace.path })),
-          h('div', { className: 'sc-note' }, t('wsDeleteBody', { count: workspace.sessions.length, size: fmtBytes(bytes) })),
-          h('div', { className: 'sc-note', style: { wordBreak: 'break-all' } }, workspace.path),
-          isDefault ? h('div', {
-            style: {
-              color: 'var(--dsw-alias-state-warn-primary)',
-              border: '1px solid var(--dsw-alias-state-warn-primary)',
-              borderRadius: 8,
-              padding: '8px 10px',
-              fontSize: 12,
-              lineHeight: 1.5,
-            },
-          }, t('wsDefaultWarn')) : null,
-          h('label', { className: 'sc-check' },
-            h('input', { type: 'checkbox', checked: withDirectory, onChange: (event) => setWithDirectory(event.target.checked) }),
+          h('div', { className: 'sc-modal-head' },
+            h('div', { className: 'sc-modal-ico', 'data-tone': 'danger' }, h(IconTrash, { size: 16 })),
+            h('div', { className: 'sc-modal-title' }, t('wsDeleteTitle', { title: workspace.title || workspace.path }))),
+          h('div', { className: 'sc-body-text' }, t('wsDeleteBody', { count: workspace.sessions.length, size: fmtBytes(bytes) })),
+          h('div', { className: 'sc-mono' }, workspace.path),
+          isDefault ? h('div', { className: 'sc-box', 'data-tone': 'warn' }, t('wsDefaultWarn')) : null,
+          h('label', { className: 'sc-check-row' },
+            h('input', { type: 'checkbox', className: 'sc-input', checked: withDirectory, onChange: (event) => setWithDirectory(event.target.checked) }),
             t('wsDeleteDir')),
           withDirectory
-            ? h('div', { className: 'sc-note', style: { color: 'var(--dsw-alias-state-error-primary)', wordBreak: 'break-all' } }, t('wsDeleteDirWarn', { path: workspace.path }))
+            ? h('div', { className: 'sc-box', 'data-tone': 'danger' }, t('wsDeleteDirWarn', { path: workspace.path }))
             : null,
-          h('label', { className: 'sc-check' },
-            h('input', { type: 'checkbox', checked: confirmed, onChange: (event) => setConfirmed(event.target.checked) }),
+          h('label', { className: 'sc-check-row' },
+            h('input', { type: 'checkbox', className: 'sc-input', checked: confirmed, onChange: (event) => setConfirmed(event.target.checked) }),
             t('confirmLabel')),
           options.error
-            ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 12, lineHeight: 1.5, wordBreak: 'break-word' } }, options.error)
+            ? h('div', { className: 'sc-box', 'data-tone': 'danger' }, options.error)
             : null,
-          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 } },
+          h('div', { className: 'sc-actions' },
             h('button', { className: 'sc-btn', onClick: options.onCancel, disabled: options.busy }, t('cancel')),
             h('button', {
               className: 'sc-btn',
               'data-danger': 'true',
               disabled: !confirmed || options.busy,
               onClick: () => options.onConfirm(withDirectory),
-            }, options.busy ? t('deleting') : t('wsDelete')))))
+            }, h(IconTrash, { size: 13 }), options.busy ? t('deleting') : t('wsDelete')))))
     }
 
     // --------------------------------------------------------------- menu --
@@ -662,7 +867,7 @@ window.__ModuleLoader__.load({
             if (setMenuOpen) setMenuOpen(false)
             if (typeof props.openDelete === 'function') props.openDelete(props.sessionId, props.displayTitle)
           },
-        }, h('span', null, t('menuDelete')), h('span', { style: { marginLeft: 'auto', opacity: .7 } }, '⌫')))
+        }, h(IconTrash, { size: 14 }), h('span', null, t('menuDelete'))))
     }
 
     // ------------------------------------------------------ delete dialog --
@@ -704,45 +909,31 @@ window.__ModuleLoader__.load({
         h(Styles),
         h('div', { className: 'sc-ovl-back' },
           h('div', { className: 'sc-ovl', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('menuDeleteTitle') },
-            h('div', { style: { fontSize: 15, fontWeight: 600 } }, t('menuDeleteTitle')),
-            h('div', { className: 'sc-note' }, t('menuDeleteBody', { title: request.title || t('untitled') })),
-            h('div', { className: 'sc-note', style: { fontSize: 11, wordBreak: 'break-all' } }, request.sessionId),
-            h('div', { className: 'sc-note' }, t('note')),
+            h('div', { className: 'sc-modal-head' },
+              h('div', { className: 'sc-modal-ico', 'data-tone': 'danger' }, h(IconTrash, { size: 16 })),
+              h('div', { className: 'sc-modal-title' }, t('menuDeleteTitle'))),
+            h('div', { className: 'sc-body-text' }, t('menuDeleteBody', { title: request.title || t('untitled') })),
+            h('div', { className: 'sc-mono' }, request.sessionId),
+            h('div', { className: 'sc-body-text' }, t('note')),
             deleteStore.error
-              ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 12, lineHeight: 1.5 } }, deleteStore.error)
+              ? h('div', { className: 'sc-box', 'data-tone': 'danger' }, deleteStore.error)
               : null,
-            h('label', { className: 'sc-check' },
+            h('label', { className: 'sc-check-row' },
               h('input', {
                 type: 'checkbox',
+                className: 'sc-input',
                 checked: confirmed,
                 onChange: (event) => setConfirmed(event.target.checked),
               }),
               t('confirmLabel')),
-            h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
+            h('div', { className: 'sc-actions' },
               h('button', { className: 'sc-btn', disabled: deleteStore.busy, onClick: () => deleteStore.close() }, t('cancel')),
               h('button', {
                 className: 'sc-btn',
                 'data-danger': 'true',
                 disabled: !confirmed || deleteStore.busy,
                 onClick: run,
-              }, deleteStore.busy ? t('deleting') : t('delete'))))))
-    }
-
-    // --------------------------------------------------------------- icons --
-    function PanelIcon(props) {
-      const size = props && props.size ? props.size : 16
-      return h('svg', {
-        width: size,
-        height: size,
-        viewBox: '0 0 24 24',
-        fill: 'none',
-        'aria-hidden': 'true',
-        style: { display: 'block' },
-      },
-        h('path', { d: 'M4 7h16', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }),
-        h('path', { d: 'M9 7V5.2c0-.66.54-1.2 1.2-1.2h3.6c.66 0 1.2.54 1.2 1.2V7', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }),
-        h('path', { d: 'M6.4 7l.8 11.2c.05.7.63 1.3 1.34 1.3h6.92c.71 0 1.29-.6 1.34-1.3L17.6 7', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }),
-        h('path', { d: 'M10.2 11v4.6M13.8 11v4.6', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }))
+              }, h(IconTrash, { size: 13 }), deleteStore.busy ? t('deleting') : t('delete'))))))
     }
 
     // ---------------------------------------------------------------- apply --
@@ -764,7 +955,7 @@ window.__ModuleLoader__.load({
         order: 4,
         label: () => t('title'),
         locale: NS,
-      }, PanelIcon))
+      }, IconTrash))
 
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',

@@ -26,7 +26,7 @@ const API_PATH = '/session-cleanup/api'
 const BODY_LIMIT = 1 << 20
 const SESSION_ID = /^session-[0-9a-zA-Z-]{1,80}$/
 
-export const inject = ['webServer', 'workspaceRegistry', 'agents']
+export const inject = ['webServer', 'workspaceRegistry', 'agents', 'sessions']
 
 export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
@@ -118,8 +118,12 @@ async function buildState(ctx, home) {
   const statusOf = async (id) => {
     if (!statuses.has(id)) {
       const activities = await activityOf(ctx, id)
-      const running = activities === null ? ctx.agents.get(id) !== undefined : activities.length > 0
-      statuses.set(id, { running })
+      // A failed activity query must NOT fall back to "agent present = running":
+      // every session the GUI has opened stays resident in the agent registry,
+      // which is exactly what made idle sessions look busy and undeletable.
+      const running = activities !== null && activities.length > 0
+      const loaded = ctx.sessions.get(id) !== undefined || ctx.agents.get(id) !== undefined
+      statuses.set(id, { running, loaded })
     }
     return statuses.get(id)
   }
@@ -184,6 +188,7 @@ async function describeSession(home, id, entry, archived, status) {
     title: await readTitle(home, id),
     archived,
     running: status.running,
+    loaded: status.loaded === true,
     bytes,
     updatedAt,
     onDisk: entry !== undefined,
@@ -285,30 +290,20 @@ async function deleteSessions(ctx, home, ids) {
       continue
     }
     const activities = await activityOf(ctx, id)
-    const busy = activities === null ? ctx.agents.get(id) !== undefined : activities.length > 0
-    if (busy) {
+    if (activities !== null && activities.length > 0) {
       result.failed.push({ id, error: '会话正在运行，请先停止后再删除' })
       continue
     }
+    // Merely being loaded (idle) is no longer a refusal: the log writer keeps
+    // its handle while the session lives, so on Windows the removal below
+    // fails with a busy error and the message tells the user exactly what to
+    // close. On platforms where the unlink succeeds, the emit afterwards
+    // drops the Client row, so no zombie prompt can reach the deleted log.
+    const loaded = ctx.sessions.get(id) !== undefined || ctx.agents.get(id) !== undefined
 
     const entry = dirs.get(id)
     let bytes = 0
     if (entry !== undefined) bytes = (await dirSize(entry.dir)).bytes
-
-    try {
-      for (const workspace of workspaces) {
-        if (workspace.sessionIds.includes(id)) await workspace.detachSession(id)
-      }
-    } catch (error) {
-      result.failed.push({ id, error: `从工作区移除失败：${messageOf(error)}` })
-      continue
-    }
-
-    try {
-      await ctx.workspaceRegistry.unarchiveSession(id)
-    } catch {
-      // Not archived is the normal case; the id is dropped from the table above.
-    }
 
     const projection = join(home, 'storages', 'session_projcache', 'sessions', `${id}.json`)
     if (existsSync(projection)) {
@@ -323,14 +318,32 @@ async function deleteSessions(ctx, home, ids) {
       try {
         await rm(entry.dir, { recursive: true, force: true })
       } catch (error) {
-        result.failed.push({ id, error: `删除日志失败：${messageOf(error)}` })
+        if (loaded && isBusyError(error)) {
+          result.failed.push({ id, error: '日志文件仍被 DSH 占用（该会话的聊天窗口还开着）。请先关闭该会话窗口再删除；若关闭后仍提示占用，重启 DSH 后再删' })
+        } else {
+          result.failed.push({ id, error: `删除日志失败：${messageOf(error)}` })
+        }
         continue
       }
     }
 
-    result.deleted.push(id)
-    result.releasedBytes += bytes
-    if (entry !== undefined) touchedParents.add(dirname(entry.dir))
+    // Only drop the workspace membership after the log is really gone. If the
+    // removal above fails, the Session must stay where it was; detaching first
+    // would turn a failed delete into an "Ungrouped" sidebar row.
+    let detachError
+    try {
+      for (const workspace of workspaces) {
+        if (workspace.sessionIds.includes(id)) await workspace.detachSession(id)
+      }
+    } catch (error) {
+      detachError = messageOf(error)
+    }
+
+    try {
+      await ctx.workspaceRegistry.unarchiveSession(id)
+    } catch {
+      // Not archived is the normal case; the id is dropped from the table above.
+    }
 
     // Tell the live Host (and through it every connected Client) that this
     // Session left the registry. Without it the Client keeps its summary and
@@ -341,6 +354,15 @@ async function deleteSessions(ctx, home, ids) {
       // Older compositions may not declare the event; the row then lingers
       // until a restart, which is exactly the pre-fix behaviour.
     }
+
+    if (detachError !== undefined) {
+      result.failed.push({ id, error: `从工作区移除失败：${detachError}` })
+      continue
+    }
+
+    result.deleted.push(id)
+    result.releasedBytes += bytes
+    if (entry !== undefined) touchedParents.add(dirname(entry.dir))
   }
 
   // The log lives at sessions/<workspace-key>/session-<id>/. Removing the
@@ -426,6 +448,11 @@ function dshHome() {
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+function isBusyError(error) {
+  const code = error !== null && typeof error === 'object' ? (error.code ?? error.errno) : undefined
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES' || code === 'ENOTEMPTY'
 }
 
 function readJsonBody(req) {
